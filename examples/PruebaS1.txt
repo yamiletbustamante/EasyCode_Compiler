@@ -1,0 +1,7 @@
+main {
+  int a = 5;         
+  int a = 6;         
+  read(b);           
+  a = 10;            
+  write("Valor de a:", a);  =
+}

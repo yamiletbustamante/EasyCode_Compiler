@@ -1,0 +1,17 @@
+# Archivos compilados
+*.class
+out/
+build/
+target/
+/salida.asm
+# Configuración de editores
+.idea/
+.vscode/
+*.iml
+# Archivos del sistema
+desktop.ini
+Thumbs.db
+.DS_Store
+# Credenciales
+.env
+.env.*

@@ -1,0 +1,49 @@
+main {
+    int contador = 10;
+    int resultado = 0;
+    int x = 5;
+    int y = 7;
+    float promedio = 0.0;
+    boolean esValido = true;
+    
+    resultado = (x + y);
+    write(resultado);
+    
+    resultado = (y + 2);
+    write(resultado);
+    
+    while (contador > 0) {
+        resultado = resultado + contador;
+        contador = contador;
+    }
+    write(resultado);
+    
+    if (resultado > 100) {
+        write("El resultado es mayor que 100");
+    } else {
+        write("El resultado es menor o igual a 100");
+    }
+    
+    for (int i = 1; i <= 5; i += 1) {
+        write(i);
+    }
+    
+    int opcion = 2;
+    switch (opcion) {
+        case 1:
+            write("Opción 1 seleccionada");
+            break;
+        case 2:
+            write("Opción 2 seleccionada");
+            break;
+        default:
+            write("Opción no reconocida");
+    }
+    
+    resultado = ((x + y));
+    write(resultado);
+    
+    read(x);
+    
+    write("Programa finalizado correctamente");
+}

@@ -1,0 +1,6 @@
+int contador = 10;
+
+while (contador > 0) {
+  write("Contador: " + contador);
+  contador = contador - 1;
+}

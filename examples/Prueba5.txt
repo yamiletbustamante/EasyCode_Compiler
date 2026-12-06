@@ -1,0 +1,6 @@
+int i = 0;
+
+do {
+  write("El valor de i es: " + i);
+  i = i + 1;
+} while (i < 5);

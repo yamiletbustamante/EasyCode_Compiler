@@ -1,0 +1,1701 @@
+options {
+  LOOKAHEAD = 1;
+  BUILD_TREE = true;
+}
+
+PARSER_BEGIN(EasyCode)
+import java.util.*;
+import java.io.BufferedWriter;
+import java.io.FileWriter;
+import java.io.IOException;
+
+class EasyCode {
+    // -----------------------------------------------------------------------
+    //                      Estructuras principales
+    // -----------------------------------------------------------------------
+    static ArrayList<String> tabla = EasyCodeTokenManager.tablaErrores;
+    
+    // Tabla de símbolos con información detallada
+    static HashMap<String, SimboloInfo> tablaSimbolos = new HashMap<String, SimboloInfo>();
+    
+    // Pila de valores para evaluar expresiones
+    static Stack<String> pilaValores = new Stack<String>();
+
+    // Estructura para almacenar elementos de expresiones infijas
+    static ArrayList<ElementoExpresion> expresionInfija = new ArrayList<ElementoExpresion>();
+    
+    // Para llevar el control de las direcciones de memoria
+    static int siguienteDireccion = 0;
+
+    // Lista de cuádruplos generados
+    static ArrayList<Cuadruplo> cuadruplos = new ArrayList<Cuadruplo>();
+    
+    // Contador para variables temporales
+    static int contadorTemp = 1;
+    
+    // Contador para numeración de cuádruplos
+    static int contadorCuadruplo = 1;
+    
+    // Variable para almacenar la raíz del árbol de análisis (AST)
+    public static SimpleNode astRoot = null;
+    
+public static void main(String[] args) throws ParseException, IOException {
+        try {
+            // Crear instancia del parser
+            EasyCode parser = new EasyCode(System.in);
+            parser.programa();
+            
+            // Imprimir la tabla de símbolos al terminar el parsing
+            imprimirTablaSimbolos();
+
+            optimizarCuadruplos();
+
+            imprimirCuadruplos();
+
+            generarCodigoEnsamblador("salida.asm");
+
+            // Análisis de costos del código
+CostosCodigo costos = new CostosCodigo();
+costos.calcularCostos();
+costos.generarReporte();
+
+// Análisis de flujo de datos
+AnalizadorFlujo analizador = new AnalizadorFlujo();
+analizador.identificarBloquesBasicos();
+analizador.generarReporteFlujo();
+            
+            // Imprimir el estado final de la pila
+            // System.out.println("\nFinal stack state: " + pilaValores);
+            
+            // Imprimir el árbol de análisis (AST) si está disponible
+            if (astRoot != null) {
+                System.out.println("\n=== ÁRBOL DE ANÁLISIS ===");
+                // El método dump() es típico de nodos generados por JJTree
+                astRoot.dump("");
+            }
+            
+            // Verificar si hubo errores
+            if (parser.tabla.size() != 0) {
+                System.out.println("\nCompilation finished with mistakes\n");
+                System.out.println("<ERROR TABLE>\n");
+                for (String err : parser.tabla) {
+                    System.out.println(err);
+                }
+            } else {
+                System.out.println("\nCompilation successful");
+            }
+            
+        } catch (ParseException e) {
+            System.out.println("Parsing error -> " + e.getMessage());
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    //                        Métodos de apoyo
+    // -----------------------------------------------------------------------
+
+    public static void optimizarCuadruplos() {
+    System.out.println("\n===== INICIANDO OPTIMIZACIÓN DE MIRILLA =====");
+    boolean cambiado;
+    
+    // Realizamos varias pasadas hasta que no se produzcan más cambios
+    do {
+        cambiado = false;
+        
+        // Recorremos los cuádruplos buscando patrones a optimizar
+        for (int i = 0; i < cuadruplos.size() - 1; i++) {
+            Cuadruplo actual = cuadruplos.get(i);
+            
+            // REGLA 1: Optimizar asignaciones redundantes (t1 = x; y = t1) -> (y = x)
+            if (i < cuadruplos.size() - 1 && actual.operador.equals("=")) {
+                Cuadruplo siguiente = cuadruplos.get(i + 1);
+                
+                if (siguiente.operador.equals("=") && 
+                    siguiente.operando1.equals(actual.resultado) &&
+                    !hayUsoEntre(actual.resultado, i + 1, i + 1)) {
+                    
+                    // Reemplazar el segundo cuádruplo
+                    siguiente.operando1 = actual.operando1;
+                    
+                    // Eliminar el primer cuádruplo
+                    cuadruplos.remove(i);
+                    i--; // Ajustar el índice
+                    cambiado = true;
+                    System.out.println("Optimización: Eliminada asignación redundante");
+                }
+            }
+            
+            // REGLA 2: Eliminar operaciones con neutros (x + 0, x * 1, etc.)
+            if (esOperacionAritmetica(actual.operador)) {
+                boolean optimizado = false;
+                
+                // Caso x + 0 = x o x - 0 = x
+                if ((actual.operador.equals("+") || actual.operador.equals("-")) && 
+                    actual.operando2.equals("0")) {
+                    actual.operador = "=";
+                    actual.operando2 = "";
+                    optimizado = true;
+                }
+                
+                // Caso x * 1 = x
+                else if (actual.operador.equals("*") && actual.operando2.equals("1")) {
+                    actual.operador = "=";
+                    actual.operando2 = "";
+                    optimizado = true;
+                }
+                
+                // Caso x * 0 = 0
+                else if (actual.operador.equals("*") && 
+                        (actual.operando1.equals("0") || actual.operando2.equals("0"))) {
+                    actual.operador = "=";
+                    actual.operando1 = "0";
+                    actual.operando2 = "";
+                    optimizado = true;
+                }
+                
+                if (optimizado) {
+                    cambiado = true;
+                    System.out.println("Optimización: Simplificación de operación aritmética");
+                }
+            }
+            
+            // REGLA 3: Evaluar constantes en tiempo de compilación
+            if (esOperacionAritmetica(actual.operador) && 
+                esConstanteNumerica(actual.operando1) && 
+                esConstanteNumerica(actual.operando2)) {
+                
+                String resultadoCalculado = realizarOperacion(actual.operando1, actual.operando2, actual.operador);
+                
+                if (!resultadoCalculado.startsWith("ERROR")) {
+                    actual.operador = "=";
+                    actual.operando1 = resultadoCalculado;
+                    actual.operando2 = "";
+                    cambiado = true;
+                    System.out.println("Optimización: Cálculo de constantes en tiempo de compilación");
+                }
+            }
+            
+            // REGLA 4: Simplificar expresiones booleanas
+            if (esOperadorLogico(actual.operador)) {
+                boolean optimizado = false;
+                
+                // Caso x && false = false o false && x = false
+                if (actual.operador.equals("&&") && 
+                    (actual.operando1.equals("false") || actual.operando1.equals("0") ||
+                     actual.operando2.equals("false") || actual.operando2.equals("0"))) {
+                    actual.operador = "=";
+                    actual.operando1 = "0";  // Falso en representación numérica
+                    actual.operando2 = "";
+                    optimizado = true;
+                }
+                
+                // Caso x || true = true o true || x = true
+                else if (actual.operador.equals("||") && 
+                        (actual.operando1.equals("true") || actual.operando1.equals("1") ||
+                         actual.operando2.equals("true") || actual.operando2.equals("1"))) {
+                    actual.operador = "=";
+                    actual.operando1 = "1";  // Verdadero en representación numérica
+                    actual.operando2 = "";
+                    optimizado = true;
+                }
+                
+                if (optimizado) {
+                    cambiado = true;
+                    System.out.println("Optimización: Simplificación de expresión booleana");
+                }
+            }
+        }
+        
+        // Optimización de etiquetas no utilizadas
+        optimizarEtiquetas();
+        
+        // Renumerar los cuádruplos para mantener una secuencia correcta
+        renumerarCuadruplos();
+        
+    } while (cambiado);
+    
+    System.out.println("===== OPTIMIZACIÓN DE MIRILLA COMPLETADA =====\n");
+}
+
+/**
+ * Verifica si un operador es una operación aritmética básica
+ */
+private static boolean esOperacionAritmetica(String operador) {
+    return operador.equals("+") || operador.equals("-") || 
+           operador.equals("*") || operador.equals("/");
+}
+
+/**
+ * Verifica si un operador es lógico
+ */
+private static boolean esOperadorLogico(String operador) {
+    return operador.equals("&&") || operador.equals("||");
+}
+
+/**
+ * Verifica si un valor representa una constante numérica
+ */
+private static boolean esConstanteNumerica(String valor) {
+    try {
+        Double.parseDouble(valor);
+        return true;
+    } catch (NumberFormatException e) {
+        return false;
+    }
+}
+
+/**
+ * Verifica si una variable temporal se usa entre los índices indicados
+ */
+private static boolean hayUsoEntre(String variable, int inicio, int fin) {
+    for (int i = inicio; i <= fin && i < cuadruplos.size(); i++) {
+        Cuadruplo c = cuadruplos.get(i);
+        // Verificar si la variable se usa como operando
+        if (c.operando1.equals(variable) || c.operando2.equals(variable)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Optimiza las etiquetas no utilizadas
+ */
+
+ static HashSet<String> etiquetasUsadas = new HashSet<String>();
+private static void optimizarEtiquetas() {
+    // Recopilar todas las etiquetas utilizadas en saltos
+    
+    for (Cuadruplo c : cuadruplos) {
+        if (c.operador.equals("goto") || c.operador.equals("ifFalse") || c.operador.equals("ifTrue")) {
+            etiquetasUsadas.add(c.resultado);
+        }
+    }
+    
+    // Eliminar etiquetas no utilizadas
+    for (int i = 0; i < cuadruplos.size(); i++) {
+        Cuadruplo c = cuadruplos.get(i);
+        if (c.operador.equals("label") && !etiquetasUsadas.contains(c.resultado)) {
+            cuadruplos.remove(i);
+            i--; // Ajustar el índice
+            System.out.println("Optimización: Eliminada etiqueta no utilizada");
+        }
+    }
+}
+
+/**
+ * Renumera los cuádruplos para mantener una secuencia correcta
+ */
+private static void renumerarCuadruplos() {
+    for (int i = 0; i < cuadruplos.size(); i++) {
+        cuadruplos.get(i).numero = i + 1;
+    }
+    contadorCuadruplo = cuadruplos.size() + 1;
+}
+
+    /**
+     * Realiza una operación aritmética (ejemplo simple).
+     * @param val1     primer valor (String que puede representar un número o un identificador)
+     * @param val2     segundo valor
+     * @param operador operador aritmético (+, -, etc.)
+     * @return resultado en String
+     */
+public static String realizarOperacion(String val1, String val2, String operador) {
+    // Si los valores son identificadores o variables temporales, obtenemos su valor real de la tabla de símbolos
+    if (tablaSimbolos.containsKey(val1)) {
+        SimboloInfo info1 = tablaSimbolos.get(val1);
+        if (info1.valor != null) {
+            val1 = info1.valor;
+        }
+    } else if (val1.startsWith("t")) {
+        // Buscar la definición del temporal en los cuádruplos
+        for (int i = cuadruplos.size() - 1; i >= 0; i--) {
+            Cuadruplo q = cuadruplos.get(i);
+            if (q.resultado.equals(val1)) {
+                val1 = q.resultado;  // Usamos el resultado calculado
+                break;
+            }
+        }
+    }
+    
+    if (tablaSimbolos.containsKey(val2)) {
+        SimboloInfo info2 = tablaSimbolos.get(val2);
+        if (info2.valor != null) {
+            val2 = info2.valor;
+        }
+    } else if (val2.startsWith("t")) {
+        // Buscar la definición del temporal en los cuádruplos
+        for (int i = cuadruplos.size() - 1; i >= 0; i--) {
+            Cuadruplo q = cuadruplos.get(i);
+            if (q.resultado.equals(val2)) {
+                val2 = q.resultado;  // Usamos el resultado calculado
+                break;
+            }
+        }
+    }
+
+    // Asegurarse de que los valores son convertibles a número
+    int num1 = 0, num2 = 0;
+    try {
+        num1 = Integer.parseInt(val1);
+        num2 = Integer.parseInt(val2);
+    } catch (NumberFormatException e) {
+        // Si no son números, podrías manejar error o concatenación de strings
+        return "ERROR";
+    }
+
+    switch (operador) {
+        case "+":
+            return String.valueOf(num1 + num2);
+        case "-":
+            return String.valueOf(num1 - num2);
+        case "*":
+            return String.valueOf(num1 * num2);
+        case "/":
+            if (num2 == 0) {
+                return "ERROR_DIV_0";
+            }
+            return String.valueOf(num1 / num2);
+        case "&&":
+            return String.valueOf((num1 != 0) && (num2 != 0) ? 1 : 0);
+        case "||":
+            return String.valueOf((num1 != 0) || (num2 != 0) ? 1 : 0);
+        case "==":
+            return String.valueOf(num1 == num2 ? 1 : 0);
+        case "!=":
+            return String.valueOf(num1 != num2 ? 1 : 0);
+        case "<":
+            return String.valueOf(num1 < num2 ? 1 : 0);
+        case "<=":
+            return String.valueOf(num1 <= num2 ? 1 : 0);
+        case ">":
+            return String.valueOf(num1 > num2 ? 1 : 0);
+        case ">=":
+            return String.valueOf(num1 >= num2 ? 1 : 0);
+        // Agregar más operadores según se necesite...
+        default:
+            return "ERROR_OP";
+    }
+}
+
+/**
+ * Evalúa el valor real de una variable o temporal
+ */
+public static String evaluarValorReal(String valor) {
+    // Si es un identificador, buscamos su valor en la tabla de símbolos
+    if (tablaSimbolos.containsKey(valor)) {
+        SimboloInfo info = tablaSimbolos.get(valor);
+        if (info.valor != null) {
+            // Si el valor es otro temporal, lo evaluamos recursivamente
+            if (info.valor.startsWith("t")) {
+                return evaluarValorReal(info.valor);
+            }
+            return info.valor;
+        }
+    } 
+    // Si es un temporal, buscamos el último cuádruplo que lo define
+    else if (valor.startsWith("t")) {
+        for (int i = cuadruplos.size() - 1; i >= 0; i--) {
+            Cuadruplo q = cuadruplos.get(i);
+            if (q.resultado.equals(valor)) {
+                // Evaluar recursivamente los operandos
+                String opVal1 = evaluarValorReal(q.operando1);
+                String opVal2 = q.operando2.isEmpty() ? "" : evaluarValorReal(q.operando2);
+                
+                // Realizar la operación
+                if (q.operador.equals("=")) {
+                    return opVal1;
+                } else {
+                    return realizarOperacion(opVal1, opVal2, q.operador);
+                }
+            }
+        }
+    }
+    
+    // Si no es un identificador ni un temporal, devolvemos el valor tal cual
+    return valor;
+}
+
+// Agregar este método a la clase EasyCode
+public static String evaluarEtiqueta(String label) {
+    // Si es una etiqueta, la devolvemos tal cual
+    if (label.startsWith("L")) {
+        return label;
+    }
+    // En caso contrario, evaluamos su valor real
+    return evaluarValorReal(label);
+}
+
+/**
+ * Agrega un operando a la expresión infija
+ */
+public static void agregarOperandoInfijo(String valor) {
+    expresionInfija.add(new ElementoExpresion(valor, "operando"));
+}
+
+/**
+ * Agrega un operador a la expresión infija
+ */
+public static void agregarOperadorInfijo(String operador) {
+    expresionInfija.add(new ElementoExpresion(operador, "operador"));
+}
+
+/**
+ * Agrega un paréntesis a la expresión infija
+ */
+public static void agregarParentesisInfijo(String parentesis) {
+    expresionInfija.add(new ElementoExpresion(parentesis, "parentesis"));
+}
+
+/**
+ * Limpia la expresión infija actual
+ */
+public static void limpiarExpresionInfija() {
+    expresionInfija.clear();
+}
+
+/**
+ * Convierte la expresión infija a una cadena
+ */
+public static String obtenerExpresionInfija() {
+    StringBuilder sb = new StringBuilder();
+    for (ElementoExpresion elem : expresionInfija) {
+        if (sb.length() > 0 && elem.tipo.equals("operador")) {
+            sb.append(" ").append(elem.valor).append(" ");
+        } else {
+            sb.append(elem.valor);
+        }
+    }
+    return sb.toString();
+}
+
+/**
+ * Imprime la expresión infija actual
+ */
+public static void imprimirExpresionInfija() {
+    System.out.println("Expresión Infija: " + obtenerExpresionInfija());
+}
+
+    /**
+     * Evalúa si dos tipos son compatibles con un operador dado (ejemplo simple).
+     */
+    public static boolean tipoCompatible(String tipo1, String tipo2, String operador) {
+        // Ejemplo: si ambos son int o float, es compatible;
+        // o si uno es int y otro float, también se puede hacer conversión
+        if (tipo1.equals(tipo2)) return true;
+        if ((tipo1.equals("int") && tipo2.equals("float")) ||
+            (tipo1.equals("float") && tipo2.equals("int"))) {
+            return true;
+        }
+        // Extender más lógica si fuera necesario
+        return false;
+    }
+
+    /**
+     * Determina si es posible concatenar en salida (string + algo).
+     */
+    public static boolean tipoCompatibleSalida(String tipo1, String tipo2) {
+        // Si uno de los dos es string, permitir concatenación
+        if (tipo1.equals("string") || tipo2.equals("string")) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Retorna el tipo de un token (básico).
+     */
+    public static String obtenerTipo(Token token) {
+        // Si está en la tabla de símbolos, tomar su tipo real
+        if (tablaSimbolos.containsKey(token.image)) {
+            return tablaSimbolos.get(token.image).tipo;
+        }
+        // Si es cadena
+        if (token.kind == CADENA) {
+            return "string";
+        }
+        // Si es número entero
+        if (token.kind == NUMERO) {
+            return "int";
+        }
+        // Si es número flotante
+        if (token.kind == NUMERO_FLOTANTE) {
+            return "float";
+        }
+        // true / false
+        if (token.kind == VERDADERO || token.kind == FALSO) {
+            return "boolean";
+        }
+        // Caso desconocido
+        return "desconocido";
+    }
+
+    /**
+     * Imprime la tabla de símbolos (tipo, dirección, valor, etc.)
+     */
+    static void imprimirTablaSimbolos() {
+        System.out.println("\n===== TABLA DE SÍMBOLOS Y DIRECCIONES =====");
+        System.out.println("Identificador\tInformación");
+        System.out.println("--------------------------------------------");
+
+        for (Map.Entry<String, SimboloInfo> entrada : tablaSimbolos.entrySet()) {
+            System.out.println(entrada.getKey() + "\t" + entrada.getValue());
+        }
+
+        System.out.println("--------------------------------------------");
+        System.out.println("Total de memoria utilizada: " + siguienteDireccion + " bytes");
+        System.out.println("============================================\n");
+    }
+
+    /**
+ * Genera un nombre para una variable temporal
+ */
+public static String generarTemporal() {
+    return "t" + contadorTemp++;
+}
+
+/**
+ * Genera un cuádruplo y lo añade a la lista
+ */
+/**
+ * Genera un cuádruplo y lo añade a la lista
+ */
+public static String generarCuadruplo(String operador, String operando1, String operando2, String resultado) {
+    Cuadruplo cuadruplo = new Cuadruplo(contadorCuadruplo++, operador, operando1, operando2, resultado);
+    cuadruplos.add(cuadruplo);
+    
+    // Para operadores aritméticos, evaluar y mostrar el resultado real
+    if (operador.equals("+") || operador.equals("-") || operador.equals("*") || operador.equals("/")) {
+        String valorOp1 = evaluarValorReal(operando1);
+        String valorOp2 = evaluarValorReal(operando2);
+        String resultadoReal = realizarOperacion(valorOp1, valorOp2, operador);
+        
+        // Almacenar el resultado calculado para este temporal
+        SimboloInfo tempInfo = new SimboloInfo("int", -1); // Temporal sin dirección real
+        tempInfo.valor = resultadoReal;
+        tempInfo.inicializado = true;
+        tablaSimbolos.put(resultado, tempInfo);
+        
+        System.out.println("Resultado de " + operando1 + " " + operador + " " + operando2 + " = " + resultadoReal);
+    }
+    
+    return resultado;
+}
+
+/**
+ * Imprime todos los cuádruplos generados
+ */
+public static void imprimirCuadruplos() {
+    System.out.println("\n===== CUÁDRUPLOS GENERADOS =====");
+    for (Cuadruplo cuadruplo : cuadruplos) {
+        System.out.println(cuadruplo);
+    }
+    System.out.println("================================\n");
+}
+
+public static void generarCodigoEnsamblador(String nombreArchivo) throws IOException {
+    StringBuilder asm = new StringBuilder();
+
+    // -- Cabecera --
+    asm.append("; ----------------------\n")
+       .append("; Programa generado por EasyCode\n")
+       .append("; ----------------------\n")
+       .append(".model small\n")
+       .append(".386\n")
+       .append(".stack 64\n")
+       .append(".data\n\n");
+
+    // 1 Declarar variables de usuario (omitimos temporales aquí)
+    for (Map.Entry<String, SimboloInfo> entry : tablaSimbolos.entrySet()) {
+        String nombre = entry.getKey();
+        SimboloInfo info = entry.getValue();
+        if (!nombre.startsWith("t")) {
+            if ("string".equals(info.tipo)) {
+                String valor = info.valor != null ? "\"" + info.valor + "\"" : "\"\"";
+                asm.append(String.format("%-8s DB %s, '$'%n", nombre, valor));
+            } else {
+                asm.append(String.format("%-8s DW 0%n", nombre));
+            }
+        }
+    }
+
+    // 2 Declarar todos los temporales que aparecen en los cuadruplos
+    //    (para que TASM los conozca)
+    Set<String> temporales = new LinkedHashSet<String>();
+    for (Cuadruplo q : cuadruplos) {
+        if (q.resultado.startsWith("t")) {
+            temporales.add(q.resultado);
+        }
+    }
+    for (String t : temporales) {
+        asm.append(String.format("%-8s DW 0%n", t));
+    }
+
+    asm.append("\n.code\n")
+       .append("main PROC NEAR\n")
+       .append("    mov ax, @data\n")
+       .append("    mov ds, ax\n\n");
+
+    // -- Traducción de los cuadruplos --
+    for (Cuadruplo q : cuadruplos) {
+        String op1 = q.operando1, op2 = q.operando2, res = q.resultado;
+        switch (q.operador) {
+            case "=":
+                // traducir booleanos y flotantes
+                if ("true".equals(op1))       op1 = "1";
+                else if ("false".equals(op1)) op1 = "0";
+                // si sigue habiendo punto decimal, quítalo
+                if (op1.matches("\\d+\\.\\d+")) {
+                    op1 = String.valueOf((int)Double.parseDouble(op1));
+                }
+
+                if (op1.matches("\\d+")) {
+                    asm.append(String.format("    MOV AX, %s%n", op1));
+                } else {
+                    asm.append(String.format("    MOV AX, [%s]%n", op1));
+                }
+                asm.append(String.format("    MOV [%s], AX%n%n", res));
+                break;
+
+            case "+":
+            case "-":
+                asm.append(String.format("    MOV AX, [%s]%n", op1));
+                String instr = q.operador.equals("+") ? "ADD" : "SUB";
+
+                // op2 literal o booleano
+                if ("true".equals(op2))        op2 = "1";
+                else if ("false".equals(op2))  op2 = "0";
+                if (op2.matches("\\d+")) {
+                    asm.append(String.format("    %s AX, %s%n", instr, op2));
+                } else {
+                    asm.append(String.format("    %s AX, [%s]%n", instr, op2));
+                }
+                asm.append(String.format("    MOV [%s], AX%n%n", res));
+                break;
+
+            case "*":
+                asm.append(String.format("    MOV AX, [%s]%n", op1))
+                   .append("    IMUL WORD PTR ")
+                   .append(op2.matches("\\d+") ? op2 : "[" + op2 + "]")
+                   .append(System.lineSeparator())
+                   .append(String.format("    MOV [%s], AX%n%n", res));
+                break;
+
+            case "/":
+                asm.append("    xor dx, dx").append(System.lineSeparator())
+                   .append(String.format("    MOV AX, [%s]%n", op1))
+                   .append(String.format("    MOV CX, %s%n",
+                           op2.matches("\\d+") ? op2 : "[" + op2 + "]"))
+                   .append("    DIV CX").append(System.lineSeparator())
+                   .append(String.format("    MOV [%s], AX%n%n", res));
+                break;
+
+            case "label":
+                asm.append(String.format("%s:%n%n", res));
+                break;
+
+            case "goto":
+                asm.append(String.format("    JMP %s%n%n", res));
+                break;
+
+            case "ifTrue":
+                asm.append(String.format("    MOV AX, [%s]%n", op1))
+                   .append("    CMP AX, 0").append(System.lineSeparator())
+                   .append(String.format("    JNE %s%n%n", res));
+                break;
+
+            case "ifFalse":
+                asm.append(String.format("    MOV AX, [%s]%n", op1))
+                   .append("    CMP AX, 0").append(System.lineSeparator())
+                   .append(String.format("    JE %s%n%n", res));
+                break;
+        }
+    }
+
+    // -- Epílogo --
+    asm.append("    mov ax, 4C00h\n")
+       .append("    int 21h\n")
+       .append("main ENDP\n")
+       .append("END main\n");
+
+    // -- Volcar a disco --
+    BufferedWriter out = null;
+    try {
+        out = new BufferedWriter(new FileWriter(nombreArchivo));
+        out.write(asm.toString());
+    } finally {
+        if (out != null) out.close();
+    }
+
+    System.out.println("→ Código ensamblador volcado en: " + nombreArchivo);
+}
+
+
+// Esta clase representa un elemento en una expresión infija
+public static class ElementoExpresion {
+    String valor;
+    String tipo;  // "operando" o "operador" o "parentesis"
+    
+    public ElementoExpresion(String valor, String tipo) {
+        this.valor = valor;
+        this.tipo = tipo;
+    }
+    
+    @Override
+    public String toString() {
+        return valor;
+    }
+}
+
+public static class Cuadruplo {
+    String operador;
+    String operando1;
+    String operando2;
+    String resultado;
+    int numero;  // Número de cuádruplo
+    
+    public Cuadruplo(int numero, String operador, String operando1, String operando2, String resultado) {
+        this.numero = numero;
+        this.operador = operador;
+        this.operando1 = operando1;
+        this.operando2 = operando2;
+        this.resultado = resultado;
+    }
+    
+    @Override
+    public String toString() {
+        return numero + ": (" + operador + ", " + operando1 + ", " + operando2 + ", " + resultado + ")";
+    }
+}
+
+public static class SimboloInfo {
+    String tipo;         // "int", "float", "boolean", etc.
+    int direccion;       // Dirección en memoria asignada
+    int tamanio;         // Tamaño en bytes que ocupa
+    String valor;        // Valor actual (en string)
+    boolean inicializado = false;  // Si ya tiene un valor asignado
+    
+    // Constructor básico
+    public SimboloInfo(String tipo, int direccion) {
+        this.tipo = tipo;
+        this.direccion = direccion;
+        
+        // Asignar tamaño según tipo
+        switch (tipo) {
+            case "int":
+                this.tamanio = 4;
+                break;
+            case "float":
+            case "double":
+                this.tamanio = 8;
+                break;
+            case "boolean":
+                this.tamanio = 1;
+                break;
+            default:
+                this.tamanio = 4; // Por defecto
+        }
+    }
+    
+    @Override
+    public String toString() {
+        return "Tipo: " + tipo + 
+               ", Dir: " + direccion + 
+               ", Size: " + tamanio + "B" +
+               (inicializado ? ", Valor: " + valor : ", No inicializado");
+    }
+}
+
+// Clases para el análisis de costos
+public static class CostosCodigo {
+    int usoMemoria;          // Bytes de memoria estimados
+    int usoRegistros;        // Número de registros utilizados
+    int profundidadPila;     // Profundidad máxima de la pila
+    ArrayList<BloqueBasico> bloquesBasicos;  // Bloques básicos para análisis de flujo
+
+    public CostosCodigo() {
+        this.usoMemoria = 0;
+        this.usoRegistros = 0;
+        this.profundidadPila = 0;
+        this.bloquesBasicos = new ArrayList<BloqueBasico>();
+    }
+
+    public void calcularCostos() {
+        // Calcular uso de memoria
+        for (Map.Entry<String, SimboloInfo> entrada : EasyCode.tablaSimbolos.entrySet()) {
+            SimboloInfo info = entrada.getValue();
+            if (info.direccion >= 0) {  // Si tiene dirección asignada
+                usoMemoria += info.tamanio;
+            }
+        }
+
+        // Calcular uso de registros basado en cuádruplos
+        HashSet<String> temporalesUsados = new HashSet<String>();
+        for (Cuadruplo cuadruplo : EasyCode.cuadruplos) {
+            if (cuadruplo.resultado.startsWith("t")) {
+                temporalesUsados.add(cuadruplo.resultado);
+            }
+        }
+        usoRegistros = temporalesUsados.size();
+
+        // Calcular profundidad de pila
+        int profundidadActual = 0;
+        for (Cuadruplo cuadruplo : EasyCode.cuadruplos) {
+            if (cuadruplo.operador.equals("push")) {
+                profundidadActual++;
+                profundidadPila = Math.max(profundidadPila, profundidadActual);
+            } else if (cuadruplo.operador.equals("pop")) {
+                profundidadActual--;
+            }
+        }
+    }
+
+    public void generarReporte() {
+        System.out.println("\n===== REPORTE DE COSTOS DEL CÓDIGO =====");
+        System.out.println("Uso de memoria estimado: " + usoMemoria + " bytes");
+        System.out.println("Uso de registros temporales: " + usoRegistros);
+        System.out.println("Profundidad máxima de pila: " + profundidadPila);
+        System.out.println("======================================\n");
+    }
+}
+
+public static class BloqueBasico {
+    int id;
+    ArrayList<Cuadruplo> cuadruplos;
+    HashSet<Integer> bloquesSiguientes;  // IDs de bloques a los que puede fluir
+    HashSet<String> variablesDef;        // Variables definidas en este bloque
+    HashSet<String> variablesUso;        // Variables usadas en este bloque
+
+    public BloqueBasico(int id) {
+        this.id = id;
+    this.cuadruplos = new ArrayList<Cuadruplo>();
+    this.bloquesSiguientes = new HashSet<Integer>();
+    this.variablesDef = new HashSet<String>();
+    this.variablesUso = new HashSet<String>();
+    }
+
+    public void agregarCuadruplo(Cuadruplo cuadruplo) {
+        cuadruplos.add(cuadruplo);
+        
+        // Analizar uso y definición de variables
+        if (!cuadruplo.resultado.isEmpty() && !cuadruplo.resultado.startsWith("L")) {
+            variablesDef.add(cuadruplo.resultado);
+        }
+        
+        if (!cuadruplo.operando1.isEmpty() && !cuadruplo.operando1.equals("0") && 
+            !cuadruplo.operando1.equals("1") && !esConstanteNumerica(cuadruplo.operando1)) {
+            variablesUso.add(cuadruplo.operando1);
+        }
+        
+        if (!cuadruplo.operando2.isEmpty() && !cuadruplo.operando2.equals("0") && 
+            !cuadruplo.operando2.equals("1") && !esConstanteNumerica(cuadruplo.operando2)) {
+            variablesUso.add(cuadruplo.operando2);
+        }
+    }
+
+    private boolean esConstanteNumerica(String valor) {
+        try {
+            Double.parseDouble(valor);
+            return true;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    public int calcularCostoComputacional() {
+        int costo = 0;
+        for (Cuadruplo c : cuadruplos) {
+            // Asignar costos relativos a diferentes operaciones
+            switch (c.operador) {
+                case "+":
+                case "-":
+                    costo += 1;
+                    break;
+                case "*":
+                    costo += 2;
+                    break;
+                case "/":
+                    costo += 3;
+                    break;
+                case "=":
+                    costo += 1;
+                    break;
+                case "goto":
+                case "ifTrue":
+                case "ifFalse":
+                    costo += 2;
+                    break;
+                default:
+                    costo += 1;
+            }
+        }
+        return costo;
+    }
+
+    @Override
+    public String toString() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Bloque Básico #").append(id).append(":\n");
+        
+        for (Cuadruplo c : cuadruplos) {
+            sb.append("  ").append(c.toString()).append("\n");
+        }
+        
+        sb.append("  Variables definidas: ").append(variablesDef).append("\n");
+        sb.append("  Variables usadas: ").append(variablesUso).append("\n");
+        sb.append("  Costo computacional: ").append(calcularCostoComputacional()).append("\n");
+        
+        return sb.toString();
+    }
+}
+
+public static class AnalizadorFlujo {
+    ArrayList<BloqueBasico> bloques;
+    
+    public AnalizadorFlujo() {
+        this.bloques = new ArrayList<BloqueBasico>();
+    }
+    
+    public void identificarBloquesBasicos() {
+        if (EasyCode.cuadruplos.isEmpty()) {
+            return;
+        }
+        
+        // Encontrar líderes de bloques básicos
+        ArrayList<Integer> lideres = new ArrayList<Integer>();
+        lideres.add(0);  // El primer cuádruplo siempre es líder
+        
+        for (int i = 0; i < EasyCode.cuadruplos.size(); i++) {
+            Cuadruplo cuadruplo = EasyCode.cuadruplos.get(i);
+            
+            // Cualquier cuádruplo destino de un salto es líder
+            if (cuadruplo.operador.equals("label")) {
+                lideres.add(i);
+            }
+            
+            // El cuádruplo que sigue a un salto es líder
+            if (cuadruplo.operador.equals("goto") || 
+                cuadruplo.operador.equals("ifTrue") || 
+                cuadruplo.operador.equals("ifFalse")) {
+                if (i + 1 < EasyCode.cuadruplos.size()) {
+                    lideres.add(i + 1);
+                }
+            }
+        }
+        
+        // Ordenar y eliminar duplicados
+        Collections.sort(lideres);
+        for (int i = lideres.size() - 1; i > 0; i--) {
+            if (lideres.get(i).equals(lideres.get(i-1))) {
+                lideres.remove(i);
+            }
+        }
+        
+        // Crear bloques básicos
+        for (int i = 0; i < lideres.size(); i++) {
+            int inicio = lideres.get(i);
+            int fin = (i < lideres.size() - 1) ? lideres.get(i+1) - 1 : EasyCode.cuadruplos.size() - 1;
+            
+            BloqueBasico bloque = new BloqueBasico(bloques.size() + 1);
+            for (int j = inicio; j <= fin; j++) {
+                bloque.agregarCuadruplo(EasyCode.cuadruplos.get(j));
+            }
+            bloques.add(bloque);
+        }
+        
+        // Establecer relaciones de flujo entre bloques
+        for (int i = 0; i < bloques.size(); i++) {
+            BloqueBasico bloque = bloques.get(i);
+            if (!bloque.cuadruplos.isEmpty()) {
+                Cuadruplo ultimoCuadruplo = bloque.cuadruplos.get(bloque.cuadruplos.size() - 1);
+                
+                // Si el último cuádruplo es un salto incondicional
+                if (ultimoCuadruplo.operador.equals("goto")) {
+                    String etiqueta = ultimoCuadruplo.resultado;
+                    for (int j = 0; j < bloques.size(); j++) {
+                        if (j != i && tieneEtiqueta(bloques.get(j), etiqueta)) {
+                            bloque.bloquesSiguientes.add(bloques.get(j).id);
+                        }
+                    }
+                } 
+                // Si es un salto condicional
+                else if (ultimoCuadruplo.operador.equals("ifTrue") || ultimoCuadruplo.operador.equals("ifFalse")) {
+                    // Flujo al bloque siguiente en la secuencia
+                    if (i + 1 < bloques.size()) {
+                        bloque.bloquesSiguientes.add(bloques.get(i + 1).id);
+                    }
+                    
+                    // Flujo al bloque con la etiqueta
+                    String etiqueta = ultimoCuadruplo.resultado;
+                    for (int j = 0; j < bloques.size(); j++) {
+                        if (tieneEtiqueta(bloques.get(j), etiqueta)) {
+                            bloque.bloquesSiguientes.add(bloques.get(j).id);
+                        }
+                    }
+                } 
+                // Si no es un salto, fluye al siguiente bloque
+                else if (i + 1 < bloques.size()) {
+                    bloque.bloquesSiguientes.add(bloques.get(i + 1).id);
+                }
+            }
+        }
+    }
+    
+    private boolean tieneEtiqueta(BloqueBasico bloque, String etiqueta) {
+        if (!bloque.cuadruplos.isEmpty()) {
+            Cuadruplo primerCuadruplo = bloque.cuadruplos.get(0);
+            return primerCuadruplo.operador.equals("label") && primerCuadruplo.resultado.equals(etiqueta);
+        }
+        return false;
+    }
+    
+    public void generarReporteFlujo() {
+        System.out.println("\n===== ANÁLISIS DE FLUJO DE DATOS =====");
+        System.out.println("Número de bloques básicos: " + bloques.size());
+        
+        for (BloqueBasico bloque : bloques) {
+            System.out.println("\n" + bloque.toString());
+            System.out.println("  Flujo a bloques: " + bloque.bloquesSiguientes);
+        }
+        
+        System.out.println("===================================\n");
+    }
+}
+}
+
+PARSER_END(EasyCode)
+
+// ---------------------------------------------------------------------------
+//                MANEJO DE TOKENS Y ERRORES LÉXICOS
+// ---------------------------------------------------------------------------
+TOKEN_MGR_DECLS : {
+    static ArrayList<String> tablaErrores = new ArrayList<String>();
+}
+
+TOKEN: { //CARACTERES
+      <LLAVE_INICIO: "{"> 
+    | <LLAVE_CIERRE: "}">
+    | <PARENT_INICIO: "(">
+    | <PARENT_CIERRE: ")">
+    | <COMILLA_TEXTO: "\""> 
+    | <DELIMITADOR: ";">
+    | <DOS_PUNTOS: ":">
+}
+
+TOKEN: {//PALABRAS RESERVADAS
+      <MAIN: "main">
+    | <READ: "read">
+    | <WRITE: "write">
+    | <CONDICIONAL_IF: "if">
+    | <CONDICIONAL_ELSE: "else">
+    | <CONDICIONAL_SWITCH: "switch">
+    | <CICLO_WHILE: "while">
+    | <CICLO_FOR: "for">
+    | <CASO_POR_DEFECTO: "default">
+    | <CASO_SWITCH: "case">
+    | <INTERRUPCION: "break">
+    | <VERDADERO: "true">
+    | <FALSO: "false">
+}
+
+TOKEN: {// TIPOS DE DATO
+    <TIPO_INT: "int">
+  | <TIPO_FLOAT: "float">
+  | <TIPO_DOUBLE: "double">
+  | <TIPO_BOOLEAN: "boolean">
+}
+
+TOKEN: {// OPERADORES ARITMETICOS
+      <OP_ADDEQUALS: "+=">
+    | <OP_SUBSEQUALS: "-=">
+    | <OP_MULTEQUALS: "*=">
+    | <OP_DIVEQUALS: "/=">
+    | <OP_ADD: "+">
+    | <OP_SUBS: "-">
+    | <OP_MULT: "*">
+    | <OP_EXP: "**">
+    | <OP_DIV_FLOAT: "//">
+    | <OP_DIV: "/">
+    | <OP_MOD: "%">
+}
+
+TOKEN: {// OPERADORES RELACIONALES
+      <OP_ASIG: "=">
+    | <OP_MORE: ">">
+    | <OP_LESS: "<">
+    | <OP_LESS_EQUALS: "<=">
+    | <OP_MORE_EQUALS: ">=">
+    | <OP_EQUALS: "==">
+    | <OP_DIFF: "!=">
+}
+
+TOKEN: {// OPERADORES LÓGICOS
+    <OP_AND: "&&">
+  | <OP_OR: "||">
+  | <OP_NOT: "!">
+}
+
+TOKEN: {
+    <CADENA: "\""(~["\""])*"\"">
+    | <IDENTIFICADOR: (<LETRA>)+ (<LETRA>|<NUMERO>)* >
+    | <NUMERO_FLOTANTE: (["0"-"9"])+"."(["0"-"9"])+>
+    | <NUMERO: (["0"-"9"])+>
+    | <#LETRA: (["A"-"Z","a"-"z"])+>
+}
+
+// Ignorar espacios, tabulaciones, saltos de línea y capturar errores léxicos
+SKIP: {
+    " " | "\r" | "\t" | "\n"
+    | <WRONG_IDENTIFIER: ((<NUMERO>)+(<LETRA>|<NUMERO>)+)> {
+        tablaErrores.add(
+            "Lexical error at line " + input_stream.getBeginLine()
+            + ", column " + input_stream.getBeginColumn()
+            + "\nWRONG_IDENTIFIER -> " + image + "\n"
+        );
+    }
+    | <UNKNOWN: ~[]> {
+        tablaErrores.add(
+            "Lexical error at line " + input_stream.getBeginLine()
+            + ", column " + input_stream.getBeginColumn()
+            + "\nUNKNOWN_CHARACTER -> " + image + "\n"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+//                      REGLAS SINTÁCTICAS PRINCIPALES
+// ---------------------------------------------------------------------------
+void programa() #Programa : {
+} {
+    try {
+        <MAIN> <LLAVE_INICIO>
+          (sentencias())+
+        <LLAVE_CIERRE>
+    } catch (ParseException e) {
+        Token t;
+        do {
+            t = getNextToken();
+        } while (t.kind != EOF);
+        EasyCode.tabla.add("Parsing error -> " + e.getMessage());
+    }
+    {
+        // Acción semántica para capturar la raíz del árbol de análisis
+        // 'jjtThis' es proporcionado por JJTree y representa el nodo actual (raíz en este caso)
+        EasyCode.astRoot = (SimpleNode) jjtThis;
+    }
+}
+
+void sentencias() : {} {
+      declararVariables()
+    | entrada()
+    | salida()
+    | asignacion()
+    | condicionalIf()
+    | condicionalSwitch()
+    | cicloWhile()
+    | cicloFor()
+}
+
+// ---------------------------------------------------------------------------
+//                       DECLARACIÓN DE VARIABLES
+// ---------------------------------------------------------------------------
+void declararVariables() : {
+    Token tipoToken, idToken;
+    SimboloInfo info;
+    String resultado;
+} {
+    try {
+        tipoDato() { tipoToken = token; }
+        <IDENTIFICADOR> {
+            idToken = token;
+            // Verificar si ya existe
+            if (EasyCode.tablaSimbolos.containsKey(idToken.image)) {
+                EasyCode.tabla.add("Semantic error: Variable '" + idToken.image + "' is already declared.");
+            } else {
+                // Crear nueva entrada en la tabla
+                info = new SimboloInfo(tipoToken.image, EasyCode.siguienteDireccion);
+                EasyCode.siguienteDireccion += info.tamanio;
+                EasyCode.tablaSimbolos.put(idToken.image, info);
+                
+                // Generar cuádruplo para la declaración
+                EasyCode.generarCuadruplo("declarar", tipoToken.image, "", idToken.image);
+            }
+        }
+        [ <OP_ASIG> valor() {
+            // Si hay asignación directa en la declaración
+            if (EasyCode.tablaSimbolos.containsKey(idToken.image)) {
+                SimboloInfo simbolo = EasyCode.tablaSimbolos.get(idToken.image);
+                simbolo.inicializado = true;
+                if (!EasyCode.pilaValores.isEmpty()) {
+                    resultado = EasyCode.pilaValores.pop();
+                    simbolo.valor = resultado;
+                    
+                    // Generar cuádruplo para la inicialización
+                    EasyCode.generarCuadruplo("=", resultado, "", idToken.image);
+                }
+            }
+        }]
+        <DELIMITADOR>
+    } catch (ParseException e) {
+        EasyCode.tabla.add("Parsing error -> " + e.getMessage());
+    }
+}
+
+void tipoDato() : {} {
+    ( <TIPO_INT> | <TIPO_FLOAT> | <TIPO_DOUBLE> | <TIPO_BOOLEAN> )
+}
+
+// ---------------------------------------------------------------------------
+//                       VALORES Y OPERACIONES BÁSICAS
+// ---------------------------------------------------------------------------
+void valor() : {
+    Token valToken;
+} {
+    (
+      <CADENA> {
+          valToken = token;
+          EasyCode.pilaValores.push(valToken.image);
+          EasyCode.agregarOperandoInfijo(valToken.image); // Agregar a la expresión infija
+      }
+    | <NUMERO_FLOTANTE> {
+          valToken = token;
+          EasyCode.pilaValores.push(valToken.image);
+          EasyCode.agregarOperandoInfijo(valToken.image); // Agregar a la expresión infija
+      }
+    | <NUMERO> {
+          valToken = token;
+          EasyCode.pilaValores.push(valToken.image);
+          EasyCode.agregarOperandoInfijo(valToken.image); // Agregar a la expresión infija
+      }
+    | <VERDADERO> {
+          valToken = token;
+          EasyCode.pilaValores.push(valToken.image);
+          EasyCode.agregarOperandoInfijo(valToken.image); // Agregar a la expresión infija
+      }
+    | <FALSO> {
+          valToken = token;
+          EasyCode.pilaValores.push(valToken.image);
+          EasyCode.agregarOperandoInfijo(valToken.image); // Agregar a la expresión infija
+      }
+    | <IDENTIFICADOR> {
+          valToken = token;
+          // Verificar si la variable existe
+          if (!EasyCode.tablaSimbolos.containsKey(valToken.image) && valToken.kind == IDENTIFICADOR) {
+              EasyCode.tabla.add("Semantic error: Variable '" + valToken.image + "' is not declared.");
+          }
+          EasyCode.pilaValores.push(valToken.image);
+          EasyCode.agregarOperandoInfijo(valToken.image); // Agregar a la expresión infija
+      }
+    )
+}
+
+// ---------------------------------------------------------------------------
+//                       SENTENCIA DE SALIDA
+// ---------------------------------------------------------------------------
+void salida() : {
+    String resultado;
+} {
+    try {
+        <WRITE> <PARENT_INICIO> {
+            // Limpia la pila antes de evaluar
+            EasyCode.pilaValores.clear();
+            EasyCode.limpiarExpresionInfija(); // Limpiar la expresión infija
+        }
+        operacionSimple() {
+            // Al terminar operacionSimple, el resultado está en la pila
+            if (!EasyCode.pilaValores.isEmpty()) {
+                resultado = EasyCode.pilaValores.pop();
+                
+                // Generar cuádruplo para la operación de salida
+                EasyCode.generarCuadruplo("print", resultado, "", "");
+                
+                // Evaluar y mostrar el resultado real
+                String valorReal = EasyCode.evaluarValorReal(resultado);
+                System.out.println("Output: " + resultado);
+                System.out.println("Valor real de la expresión: " + valorReal);
+                System.out.println("Expresión evaluada: " + EasyCode.obtenerExpresionInfija()); // Mostrar la expresión infija
+            }
+        }
+        <PARENT_CIERRE> <DELIMITADOR>
+    } catch (ParseException e) {
+        Token t;
+        do {
+            t = getNextToken();
+        } while (t.kind != DELIMITADOR);
+        EasyCode.tabla.add("Parsing error -> " + e.getMessage());
+    }
+}
+
+// ---------------------------------------------------------------------------
+//                       SENTENCIA DE ENTRADA
+// ---------------------------------------------------------------------------
+void entrada() : {
+    Token idToken;
+} {
+    try {
+        <READ> <PARENT_INICIO> <IDENTIFICADOR> {
+            idToken = token;
+            
+            // Verificar si la variable existe
+            if (!EasyCode.tablaSimbolos.containsKey(idToken.image)) {
+                EasyCode.tabla.add("Semantic error: Variable '" + idToken.image + "' is not declared.");
+            } else {
+                // Generar cuádruplo para la lectura
+                EasyCode.generarCuadruplo("read", "", "", idToken.image);
+            }
+        } <PARENT_CIERRE> <DELIMITADOR>
+    } catch (ParseException e) {
+        Token t;
+        do {
+            t = getNextToken();
+        } while (t.kind != DELIMITADOR);
+        EasyCode.tabla.add("Parsing error -> " + e.getMessage());
+    }
+}
+// ---------------------------------------------------------------------------
+//                      ASIGNACIÓN DE VALORES
+// ---------------------------------------------------------------------------
+void asignacion() : {
+    Token idToken;
+    SimboloInfo simbolo;
+    String resultado;
+} {
+    try {
+        <IDENTIFICADOR> {
+            idToken = token;
+            if (!EasyCode.tablaSimbolos.containsKey(idToken.image)) {
+                EasyCode.tabla.add("Semantic error: Variable '" + idToken.image + "' is not declared.");
+            } else {
+                simbolo = EasyCode.tablaSimbolos.get(idToken.image);
+            }
+        }
+        <OP_ASIG> {
+            // Limpia la pila antes de evaluar
+            EasyCode.pilaValores.clear();
+            EasyCode.limpiarExpresionInfija(); // Limpiar la expresión infija
+        }
+        operacionSimple() {
+            // El resultado de la operación queda en la pila
+            if (!EasyCode.pilaValores.isEmpty() && EasyCode.tablaSimbolos.containsKey(idToken.image)) {
+                resultado = EasyCode.pilaValores.pop();
+                simbolo = EasyCode.tablaSimbolos.get(idToken.image);
+                simbolo.valor = resultado;
+                simbolo.inicializado = true;
+                
+                // Generar cuádruplo de asignación
+                EasyCode.generarCuadruplo("=", resultado, "", idToken.image);
+                
+                System.out.println("Assigned to " + idToken.image + ": " + resultado);
+                System.out.println("Expresión asignada: " + EasyCode.obtenerExpresionInfija()); // Mostrar la expresión infija
+            }
+        }
+        <DELIMITADOR>
+    } catch (ParseException e) {
+        EasyCode.tabla.add("Parsing error -> " + e.getMessage());
+    }
+}
+
+// ---------------------------------------------------------------------------
+//                       OPERACIÓN SIMPLE
+// ---------------------------------------------------------------------------
+void operacionSimple() : {
+    String tipo1 = "desconocido";
+    String tipo2 = "desconocido";
+    String operador = "";
+    Token op;
+    String val1Str, val2Str, resultado;
+} {
+    // Limpiar la expresión infija antes de comenzar
+    {
+        EasyCode.limpiarExpresionInfija();
+    }
+    
+    (
+      valor() {
+        tipo1 = EasyCode.obtenerTipo(token);
+      }
+    | operacionParentesis()
+    )
+
+    (
+      operadorAritmetico() {
+        operador = token.image;
+        op = token;
+        EasyCode.agregarOperadorInfijo(operador); // Agregar operador a la expresión infija
+      }
+      (
+        valor() {
+          tipo2 = EasyCode.obtenerTipo(token);
+          // Checar compatibilidad
+          if (!EasyCode.tipoCompatible(tipo1, tipo2, operador)) {
+              EasyCode.tabla.add("Semantic error: Cannot apply '" + operador + "' between " + tipo1 + " and " + tipo2);
+          } else {
+              // Extraer los operandos de la pila en el orden correcto:
+              // Primero, extraer el segundo operando (último empujado)
+              val2Str = EasyCode.pilaValores.pop();
+              // Segundo, extraer el primer operando (que estaba antes en la pila)
+              val1Str = EasyCode.pilaValores.pop();
+              
+              // Generar un temporal para el resultado
+              resultado = EasyCode.generarTemporal();
+              
+              // Generar el cuádruplo para esta operación con el orden adecuado
+              EasyCode.generarCuadruplo(operador, val1Str, val2Str, resultado);
+              
+              // Subir a la pila el resultado de la operación
+              EasyCode.pilaValores.push(resultado);
+          }
+        }
+        | operacionParentesis()
+      )
+    )*
+    
+    // Imprimir la expresión infija al finalizar la operación
+    {
+        EasyCode.imprimirExpresionInfija();
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+//                     OPERACIONES ENTRE PARÉNTESIS
+// ---------------------------------------------------------------------------
+void operacionParentesis() : {
+  String innerResult;
+} {
+    <PARENT_INICIO> {
+        EasyCode.agregarParentesisInfijo("("); // Agregar paréntesis de apertura
+    }
+    operacionSimple()
+    <PARENT_CIERRE> {
+      // La operación ya ha sido procesada por operacionSimple
+      // y ya se han generado los cuádruplos correspondientes
+      EasyCode.agregarParentesisInfijo(")"); // Agregar paréntesis de cierre
+    }
+}
+
+// ---------------------------------------------------------------------------
+//                     OPERADOR ARITMÉTICO
+// ---------------------------------------------------------------------------
+void operadorAritmetico() : {} {
+    (
+      <OP_ADD> | <OP_SUBS> | <OP_MULT> | <OP_EXP> | <OP_DIV> | <OP_DIV_FLOAT> | <OP_MOD>
+    )
+}
+
+// ---------------------------------------------------------------------------
+//                     ESTRUCTURAS DE CONTROL
+// ---------------------------------------------------------------------------
+void condicionalIf() : {
+    String etiquetaFalso, etiquetaFin;
+} {
+    <CONDICIONAL_IF> <PARENT_INICIO> {
+        // Generar etiquetas para saltos
+        etiquetaFalso = "L" + EasyCode.contadorCuadruplo++;
+        etiquetaFin = "L" + EasyCode.contadorCuadruplo++;
+    }
+    condicion() {
+        // Generar cuádruplo para salto condicional
+        String condicionRes = EasyCode.pilaValores.pop();
+        EasyCode.generarCuadruplo("ifFalse", condicionRes, "", etiquetaFalso);
+    }
+    <PARENT_CIERRE> <LLAVE_INICIO>
+        (sentencias())*
+    <LLAVE_CIERRE> {
+        // Generar salto incondicional al final
+        EasyCode.generarCuadruplo("goto", "", "", etiquetaFin);
+        // Colocar etiqueta para el caso falso
+        EasyCode.generarCuadruplo("label", "", "", etiquetaFalso);
+    }
+    [
+      <CONDICIONAL_ELSE> <LLAVE_INICIO>
+        (sentencias())*
+      <LLAVE_CIERRE>
+    ] {
+        // Colocar etiqueta para el fin
+        EasyCode.generarCuadruplo("label", "", "", etiquetaFin);
+    }
+}
+
+void condicion() : {
+    String operadorLogico, resultado, op1, op2;
+} {
+    condicionSimple() (
+        operadorLogico() {
+            operadorLogico = token.image;
+        }
+        condicionSimple() {
+            // Extraer operandos lógicos
+            op2 = EasyCode.pilaValores.pop();
+            op1 = EasyCode.pilaValores.pop();
+            
+            // Generar temporal para el resultado
+            resultado = EasyCode.generarTemporal();
+            
+            // Generar cuádruplo para operación lógica
+            EasyCode.generarCuadruplo(operadorLogico, op1, op2, resultado);
+            
+            // Poner resultado en la pila
+            EasyCode.pilaValores.push(resultado);
+        }
+    )*
+}
+
+void condicionSimple() : {
+    String val1, val2, operador, resultado;
+} {
+    valor() {
+        val1 = EasyCode.pilaValores.pop();
+    }
+    operadorRelacional() {
+        operador = token.image;
+    }
+    valor() {
+        val2 = EasyCode.pilaValores.pop();
+        
+        // Generar temporal para resultado
+        resultado = EasyCode.generarTemporal();
+        
+        // Generar cuádruplo para condición simple
+        EasyCode.generarCuadruplo(operador, val1, val2, resultado);
+        
+        // Poner resultado en pila
+        EasyCode.pilaValores.push(resultado);
+    }
+}
+
+void operadorRelacional() : {} {
+    ( <OP_MORE> | <OP_LESS> | <OP_LESS_EQUALS> | <OP_MORE_EQUALS> | <OP_EQUALS> | <OP_DIFF> )
+}
+
+void operadorLogico() : {} {
+    ( <OP_AND> | <OP_OR> )
+}
+
+void condicionalSwitch() : {
+    Token idToken;
+    String varSwitch, etiquetaFin, etiquetaSig, valorCaso, resultado;
+    ArrayList<String> etiquetas = new ArrayList<String>();
+} {
+    <CONDICIONAL_SWITCH> <PARENT_INICIO> <IDENTIFICADOR> {
+        idToken = token;
+        varSwitch = idToken.image;
+        etiquetaFin = "L" + EasyCode.contadorCuadruplo++;
+    }
+    <PARENT_CIERRE> <LLAVE_INICIO>
+      (
+        <CASO_SWITCH> ( <NUMERO> | <NUMERO_FLOTANTE> ) {
+            valorCaso = token.image;
+            etiquetaSig = "L" + EasyCode.contadorCuadruplo++;
+            etiquetas.add(etiquetaSig);
+            
+            // Generar temporal para comparación
+            resultado = EasyCode.generarTemporal();
+            
+            // Generar cuádruplo para comparación
+            EasyCode.generarCuadruplo("==", varSwitch, valorCaso, resultado);
+            
+            // Saltar al siguiente caso si no es igual
+            EasyCode.generarCuadruplo("ifFalse", resultado, "", etiquetaSig);
+        }
+        <DOS_PUNTOS>
+        (sentencias())*
+        <INTERRUPCION> <DELIMITADOR> {
+            // Saltar al final después de un caso
+            EasyCode.generarCuadruplo("goto", "", "", etiquetaFin);
+            
+            // Colocar etiqueta para siguiente caso
+            EasyCode.generarCuadruplo("label", "", "", etiquetaSig);
+        }
+      )*
+      [
+        <CASO_POR_DEFECTO> <DOS_PUNTOS>
+        (sentencias())*
+      ]
+    <LLAVE_CIERRE> {
+        // Colocar etiqueta del fin
+        EasyCode.generarCuadruplo("label", "", "", etiquetaFin);
+    }
+}
+
+void cicloWhile() : {
+    String etiquetaInicio, etiquetaFin;
+} {
+    <CICLO_WHILE> {
+        // Generar etiquetas
+        etiquetaInicio = "L" + EasyCode.contadorCuadruplo++;
+        etiquetaFin = "L" + EasyCode.contadorCuadruplo++;
+        
+        // Colocar etiqueta de inicio
+        EasyCode.generarCuadruplo("label", "", "", etiquetaInicio);
+    }
+    <PARENT_INICIO> condicion() {
+        // Generar salto condicional
+        String condicionRes = EasyCode.pilaValores.pop();
+        EasyCode.generarCuadruplo("ifFalse", condicionRes, "", etiquetaFin);
+    }
+    <PARENT_CIERRE> <LLAVE_INICIO>
+      (sentencias())*
+    <LLAVE_CIERRE> {
+        // Generar salto al inicio
+        EasyCode.generarCuadruplo("goto", "", "", etiquetaInicio);
+        
+        // Colocar etiqueta de fin
+        EasyCode.generarCuadruplo("label", "", "", etiquetaFin);
+    }
+}
+
+void cicloFor() : {
+    String etiquetaCond, etiquetaInicio, etiquetaFin, idVar, operador, incremento;
+    Token idToken;
+} {
+    <CICLO_FOR> <PARENT_INICIO> {
+        // Generar etiquetas
+        etiquetaCond = "L" + EasyCode.contadorCuadruplo++;
+        etiquetaInicio = "L" + EasyCode.contadorCuadruplo++;
+        etiquetaFin = "L" + EasyCode.contadorCuadruplo++;
+    }
+    ( declararVariables() | asignacion() ) {
+        // Generar etiqueta para evaluación de condición
+        EasyCode.generarCuadruplo("label", "", "", etiquetaCond);
+    }
+    condicion() {
+        // Evaluar condición y saltar si es falsa
+        String condicionRes = EasyCode.pilaValores.pop();
+        EasyCode.generarCuadruplo("ifFalse", condicionRes, "", etiquetaFin);
+        
+        // Saltar al inicio del cuerpo
+        EasyCode.generarCuadruplo("goto", "", "", etiquetaInicio);
+    }
+    <DELIMITADOR>
+    <IDENTIFICADOR> {
+        idToken = token;
+        idVar = idToken.image;
+    }
+    operadorContador() {
+        operador = token.image;
+    }
+    ( <NUMERO> | <NUMERO_FLOTANTE> ) {
+        incremento = token.image;
+    }
+    <PARENT_CIERRE>
+    <LLAVE_INICIO> {
+        // Etiqueta inicio del cuerpo
+        EasyCode.generarCuadruplo("label", "", "", etiquetaInicio);
+    }
+    (sentencias())*
+    <LLAVE_CIERRE> {
+        // Generar cuádruplo para incremento
+        EasyCode.generarCuadruplo(operador, idVar, incremento, idVar);
+        
+        // Saltar a la condición
+        EasyCode.generarCuadruplo("goto", "", "", etiquetaCond);
+        
+        // Etiqueta fin
+        EasyCode.generarCuadruplo("label", "", "", etiquetaFin);
+    }
+}
+
+void operadorContador() : {} {
+    ( <OP_ADDEQUALS> | <OP_SUBSEQUALS> | <OP_MULTEQUALS> | <OP_DIVEQUALS> )
+}

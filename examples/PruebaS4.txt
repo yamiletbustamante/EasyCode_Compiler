@@ -1,0 +1,9 @@
+main {
+  int a = 5;
+  int b = 10;
+  string mensaje = "El resultado es: ";
+  
+  string c = mensaje + (a + b);
+
+  write(c);
+}

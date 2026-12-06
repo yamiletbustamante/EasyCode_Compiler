@@ -1,0 +1,8 @@
+main{
+    switch x { 
+  case 1: 
+    write("Uno"); 
+    break; 
+}
+
+}

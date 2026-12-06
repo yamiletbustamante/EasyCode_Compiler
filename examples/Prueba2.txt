@@ -1,0 +1,20 @@
+main {
+    int x = 10;
+    int y = 5;
+    int resultado;
+    
+    resultado = x + y;
+    write(resultado);
+    
+    if (x > y) {
+        write("x es mayor que y");
+    } else {
+        write("y es mayor o igual que x");
+    }
+    
+    int i = 0;
+    while (i < 3) {
+        write(i);
+        i = i + 1;
+    }
+}

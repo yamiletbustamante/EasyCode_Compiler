@@ -1,0 +1,18 @@
+main {
+    resultado = 10;
+    
+    int x = "Esto es una cadena";
+    
+    int x = 5;
+    
+    int y = 10;
+    int z = y @ 5;
+    
+    int 1variable = 20;
+    
+    int a = 30
+    
+    int division = y / 0;
+    
+    write(resultado);
+}
